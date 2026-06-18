@@ -1,0 +1,6 @@
+1. down file crypto_module.c, menu.c và Makefile về bỏ chung 1 thư mục.
+2. chạy lệnh make
+3. nạp module nhân vào bằng lệnh: sudo insmod crypto_module.ko
+4. Cấp quyền thao tác cho file thiết bị: sudo chmod 666 /dev/crypto_device
+5. biên dịch chương trình người dùng: gcc menu.c -o menu
+6. chạy và tương tác với chương trình người dùng bằng lệnh: ./menu

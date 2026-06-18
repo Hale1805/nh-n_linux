@@ -1,0 +1,123 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+
+#define DEVICE_PATH "/dev/crypto_device"
+#define BUF_SIZE 4096 // Khớp với kích thước bộ đệm của Kernel
+
+// Phải định nghĩa lại các Macro IOCTL giống hệt bên file crypto_module.c
+#define MAGIC_NO 'C'
+#define SET_KEY  _IOW(MAGIC_NO, 1, int)
+#define SET_MODE _IOW(MAGIC_NO, 2, int) // 0: Mã hóa, 1: Giải mã
+#define SET_ALGO _IOW(MAGIC_NO, 3, int) // 0: Dịch chuyển, 1: Thay thế (XOR), 2: Hoán vị
+
+// Hàm nòng cốt giao tiếp với Kernel để xử lý file
+void process_file(int mode, int algo, int key, const char* in_filename, const char* out_filename) {
+    int fd_dev, fd_in, fd_out;
+    char buffer[BUF_SIZE];
+    ssize_t bytes_read;
+
+    // 1. Mở kết nối đến Module Nhân
+    fd_dev = open(DEVICE_PATH, O_RDWR);
+    if (fd_dev < 0) {
+        printf("Loi: Khong the mo %s.\n", DEVICE_PATH);
+        printf("Hay chac chan ban da nap module (.ko) va chay: sudo chmod 666 %s\n", DEVICE_PATH);
+        return;
+    }
+
+    // 2. Gửi lệnh cấu hình qua IOCTL
+    ioctl(fd_dev, SET_MODE, mode);
+    ioctl(fd_dev, SET_ALGO, algo);
+    ioctl(fd_dev, SET_KEY, key);
+
+    // 3. Mở file đầu vào để đọc
+    fd_in = open(in_filename, O_RDONLY);
+    if (fd_in < 0) {
+        printf("Loi: Khong tim thay file dau vao '%s'\n", in_filename);
+        close(fd_dev);
+        return;
+    }
+
+    // 4. Mở file đầu ra để ghi (Nếu có rồi thì xóa nội dung cũ, chưa có thì tạo mới)
+    fd_out = open(out_filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd_out < 0) {
+        printf("Loi: khong the tao file dau ra '%s'\n", out_filename);
+        close(fd_in);
+        close(fd_dev);
+        return;
+    }
+
+    // 5. Vòng lặp cuốn chiếu 4KB
+    while ((bytes_read = read(fd_in, buffer, BUF_SIZE)) > 0) {
+        // Đẩy luồng byte gốc xuống Kernel xử lý
+        write(fd_dev, buffer, bytes_read);
+        
+        // Nhận lại luồng byte đã xử lý từ Kernel
+        read(fd_dev, buffer, bytes_read);
+        
+        // Ghi luồng byte đó vào file mới
+        write(fd_out, buffer, bytes_read);
+    }
+
+    printf("\n=> Thanh cong! Da luu ket qua ra file: %s\n", out_filename);
+
+    // 6. Dọn dẹp tài nguyên
+    close(fd_in);
+    close(fd_out);
+    close(fd_dev);
+}
+
+int main() {
+    int choice, key;
+    char in_file[256], out_file[256];
+
+    while (1) {
+        printf("\n=============================================\n");
+        printf("  CHUONG TRINH MA HOA FILE\n");
+        printf("=============================================\n");
+        printf("1. Ma hoa file (Thuat toan Dich chuyen)\n");
+        printf("2. Ma hoa file (Thuat toan Thay the)\n");
+        printf("3. Ma hoa file (Thuat toan Hoan vi khoi)\n");
+        printf("---------------------------------------------\n");
+        printf("4. Giai ma file (Thuat toan Dich chuyen)\n");
+        printf("5. Giai ma file (Thuat toan Thay the)\n");
+        printf("6. Giai ma file (Thuat toan Hoan vi khoi)\n");
+        printf("0. Thoat chuong trinh\n");
+        printf("=> Chon chuc nang (0-6): ");
+        
+        if (scanf("%d", &choice) != 1) break;
+
+        if (choice == 0) {
+            printf("Tam biet!\n");
+            break;
+        }
+
+        if (choice >= 1 && choice <= 6) {
+            // Xác định Mode (Mã hóa = 0, Giải mã = 1)
+            int mode = (choice <= 3) ? 0 : 1; 
+            
+            // Xác định Thuật toán
+            int algo;
+            if (choice == 1 || choice == 4) algo = 0;      // Dịch chuyển
+            else if (choice == 2 || choice == 5) algo = 1; // XOR
+            else algo = 2;                                 // Hoán vị
+
+            // Lấy thông tin từ người dùng
+            printf("Nhap ten file goc can xu ly: ");
+            scanf("%255s", in_file);
+            printf("Nhap ten file de xuat ket qua: ");
+            scanf("%255s", out_file);
+            printf("Nhap khoa K: ");
+            scanf("%d", &key);
+
+            // Bắt đầu gọi Kernel
+            process_file(mode, algo, key, in_file, out_file);
+        } else {
+            printf("Lua chon khong hop le, vui long chon lai!\n");
+        }
+    }
+    return 0;
+}

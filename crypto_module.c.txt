@@ -1,0 +1,134 @@
+#include <linux/module.h>
+#include <linux/fs.h>
+#include <linux/uaccess.h>
+#include <linux/ioctl.h>
+#include <linux/cdev.h>
+#include <linux/device.h>
+
+#define BUF_LEN 4096
+
+// Định nghĩa các lệnh IOCTL
+#define MAGIC_NO 'C'
+#define SET_KEY  _IOW(MAGIC_NO, 1, int)
+#define SET_MODE _IOW(MAGIC_NO, 2, int) // 0: Mã hóa, 1: Giải mã
+#define SET_ALGO _IOW(MAGIC_NO, 3, int) // 0: Dịch chuyển, 1: Thay thế (XOR), 2: Hoán vị
+
+static char msg_buffer[BUF_LEN];
+static int msg_size = 0;
+static int current_key = 3;  
+static int current_mode = 0; 
+static int current_algo = 0; // Mặc định dùng Dịch chuyển
+
+static dev_t dev_num;
+static struct cdev my_cdev;
+static struct class *my_class;
+
+// Hàm xử lý cốt lõi: Hỗ trợ 3 thuật toán và 2 chiều
+static void process_data(char *buffer, int length) {
+    int i;
+    
+    // 1. THUẬT TOÁN DỊCH CHUYỂN
+    if (current_algo == 0) {
+        for (i = 0; i < length; i++) {
+            if (current_mode == 0) {
+                buffer[i] = buffer[i] + current_key; // Mã hóa
+            } else {
+                buffer[i] = buffer[i] - current_key; // Giải mã
+            }
+        }
+    } 
+    // 2. THUẬT TOÁN THAY THẾ (XOR)
+    else if (current_algo == 1) {
+        for (i = 0; i < length; i++) {
+            // XOR đối xứng nên mã hóa và giải mã dùng chung 1 công thức
+            buffer[i] = buffer[i] ^ current_key; 
+        }
+    }
+    // 3. THUẬT TOÁN HOÁN VỊ (Đảo chuỗi theo khối)
+    else if (current_algo == 2) {
+        int block_size = current_key;
+        if (block_size <= 1) block_size = 2; // Khóa nhỏ nhất để hoán vị là 2
+        
+        // Cắt buffer thành các khối có độ dài block_size và đảo ngược từng khối
+        for (i = 0; i < length; i += block_size) {
+            int left = i;
+            int right = i + block_size - 1;
+            char temp;
+            
+            // Xử lý khối cuối cùng nếu bị lẻ
+            if (right >= length) right = length - 1;
+            
+            // Đảo ngược vị trí (Hoán vị đối xứng cho cả mã hóa và giải mã)
+            while (left < right) {
+                temp = buffer[left];
+                buffer[left] = buffer[right];
+                buffer[right] = temp;
+                left++;
+                right--;
+            }
+        }
+    }
+}
+
+static int device_open(struct inode *inode, struct file *file) { return 0; }
+static int device_release(struct inode *inode, struct file *file) { return 0; }
+
+static ssize_t device_write(struct file *file, const char __user *user_buffer, size_t length, loff_t *offset) {
+    if (length > BUF_LEN) length = BUF_LEN;
+    if (copy_from_user(msg_buffer, user_buffer, length) != 0) return -EFAULT;
+    
+    msg_size = length;
+    // Gọi hàm xử lý dữ liệu ngay khi nhận được luồng byte
+    process_data(msg_buffer, msg_size);
+    
+    return length;
+}
+
+static ssize_t device_read(struct file *file, char __user *user_buffer, size_t length, loff_t *offset) {
+    if (msg_size == 0) return 0;
+    if (length > msg_size) length = msg_size;
+    if (copy_to_user(user_buffer, msg_buffer, length) != 0) return -EFAULT;
+    msg_size = 0;
+    return length;
+}
+
+// IOCTL nhận lệnh từ Menu để cài đặt hệ thống
+static long device_ioctl(struct file *file, unsigned int cmd, unsigned long arg) {
+    switch (cmd) {
+        case SET_KEY:  current_key = (int)arg;  break;
+        case SET_MODE: current_mode = (int)arg; break;
+        case SET_ALGO: current_algo = (int)arg; break;
+        default: return -EINVAL;
+    }
+    return 0;
+}
+
+static struct file_operations fops = {
+    .open = device_open,
+    .release = device_release,
+    .read = device_read,
+    .write = device_write,
+    .unlocked_ioctl = device_ioctl,
+};
+
+static int __init my_init(void) {
+    alloc_chrdev_region(&dev_num, 0, 1, "crypto_module");
+    cdev_init(&my_cdev, &fops);
+    cdev_add(&my_cdev, dev_num, 1);
+    my_class = class_create("crypto_class");
+    device_create(my_class, NULL, dev_num, NULL, "crypto_device");
+    printk(KERN_INFO "Crypto Driver Loaded!\n");
+    return 0;
+}
+
+static void __exit my_exit(void) {
+    device_destroy(my_class, dev_num);
+    class_destroy(my_class);
+    cdev_del(&my_cdev);
+    unregister_chrdev_region(dev_num, 1);
+    printk(KERN_INFO "Crypto Driver Unloaded!\n");
+}
+
+module_init(my_init);
+module_exit(my_exit);
+MODULE_LICENSE("GPL");
